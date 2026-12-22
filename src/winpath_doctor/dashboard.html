@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Winpath Doctor · PATH report</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1120px;padding:5vw 4vw 10vh;background:#0c1420;color:#eef3fa;font:16px/1.55 system-ui,sans-serif}
+header,strong,summary,small{color:#64e2d0}header{font:600 13px monospace;letter-spacing:.12em}
+h1{font-size:clamp(30px,5vw,54px);letter-spacing:-.04em;margin:.3em 0 0}
+h2{margin:2em 0 .6em;font-size:1.3rem}p,th{color:#aabbd0}nav{display:flex;gap:8px;flex-wrap:wrap}
+button,input,details{background:#162436;border:1px solid #304051;border-radius:8px;padding:12px;color:inherit;font:inherit}
+input{width:100%;margin-top:12px}button,summary{cursor:pointer}button{flex:auto;font-size:14px}
+b{font-size:22px;margin-right:.4em}button:hover,[aria-pressed=true]{border-color:#64e2d0;background:#1b3742}
+[data-filter=ERROR],[data-level=ERROR] td:first-child{color:#ff928f}
+[data-filter=WARN],[data-level=WARN] td:first-child{color:#ffd282}
+[data-filter=INFO],[data-level=INFO] td:first-child{color:#8dc8ff}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:10px 6px;border-bottom:1px solid #2b394a;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+td:nth-child(-n+2){width:16%}code{display:block;overflow-wrap:anywhere;white-space:pre-wrap;color:#c5d4e5;font-size:13px}
+details{margin-bottom:6px}details[open] summary{padding-bottom:10px}
+</style>
+</head>
+<body>
+<!--REPORT-->
+<script>
+const input = document.querySelector('#query')
+const buttons = document.querySelectorAll('button')
+const items = [...document.querySelectorAll('tbody tr, section details')].map(
+  node => [node, node.textContent.toLowerCase()]
+)
+let level = ''
+function refresh() {
+  const query = input.value.toLowerCase().trim()
+  for (const button of buttons) button.setAttribute('aria-pressed', button.dataset.filter === level)
+  for (const [node, text] of items) {
+    const severity = node.dataset.level
+    node.hidden = !text.includes(query) || Boolean(level && severity && level !== severity)
+  }
+  document.querySelector('#count').textContent = document.querySelectorAll('#issues tr:not([hidden])').length
+}
+for (const button of buttons) button.onclick = () => {level = button.dataset.filter; refresh()}
+input.oninput = refresh
+refresh()
+</script>
+</body></html>

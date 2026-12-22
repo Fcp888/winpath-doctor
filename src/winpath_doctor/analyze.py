@@ -1,0 +1,220 @@
+"""Read-only reports. Resolution is directory-first, then extension-first."""
+
+from __future__ import annotations
+
+import ntpath
+import os
+import re
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass
+
+from .model import SCOPES, PathSnapshot
+from .paths import (
+    DEFAULT_EXT, REFERENCE, Entry, entries, environment, key, persistent,
+    probe, split, units, unquote,
+)
+
+COMMON = frozenset(
+    "python python3 py pip pip3 node npm npx pnpm yarn git java javac gcc g++ "
+    "clang cmake code ffmpeg go rustc cargo dotnet adb docker pwsh ssh curl".split()
+)
+
+STATUS = {
+    "empty": ("WARN", "Empty PATH segment"),
+    "missing": ("ERROR", "Directory does not exist"),
+    "not_dir": ("ERROR", "Expected a directory, found a file"),
+    "malformed": ("ERROR", "Unbalanced or embedded quote"),
+    "relative": ("WARN", "Relative path depends on the working directory"),
+    "network": ("INFO", "Skipped network path (see --include-network)"),
+    "device": ("INFO", "Skipped device or extended-length namespace"),
+    "unavailable": ("WARN", "Cannot verify directory or drive"),
+}
+
+
+def extensions(text: str) -> list[str]:
+    return list(dict.fromkeys(
+        part.lower() for part in text.split(";") if re.fullmatch(r"\.[\w+-]+", part)
+    ))
+
+
+@dataclass(frozen=True)
+class Hit:
+    path: str
+    source: str
+    alias: bool
+
+
+def possible_alias(item, folder: str) -> bool:
+    if ntpath.basename(folder.rstrip("/\\")).lower() != "windowsapps":
+        return False
+    try:
+        return item.stat(follow_symlinks=False).st_size == 0
+    except OSError:
+        return False
+
+
+def resolve(rows, exts, warn, command=None, all_shadows=False):
+    """Enumerate each distinct directory once. Never launch a candidate."""
+    if command is not None:
+        if not command.strip() or re.search(r'[\\/:*?"<>|\x00-\x1f]', command):
+            raise ValueError("Pass a command name without a path or wildcards")
+        command = command.lower()
+    exact = command and ntpath.splitext(command)[1] in {*exts, ".exe", ".com", ".bat", ".cmd"}
+    wanted = {command} if command else COMMON
+    found = defaultdict(list)
+    seen = set()
+    rank = {ext: i for i, ext in enumerate(exts)}
+    for row in rows:
+        if row.status != "ok" or key(row.path) in seen:
+            continue
+        seen.add(key(row.path))
+        matches = []
+        try:
+            with os.scandir(row.path) as files:
+                for item in files:
+                    name = item.name.lower()
+                    stem, ext = ntpath.splitext(name)
+                    executable = ext in rank
+                    target = name if exact else stem
+                    selected = (executable or exact) and (target in wanted or all_shadows)
+                    if not selected and name not in wanted and not (
+                        not command and ext in {".exe", ".com", ".bat", ".cmd"}
+                    ):
+                        continue
+                    try:
+                        if item.is_dir():
+                            warn("WARN", "directory_collision", row.label,
+                                 "Directory resembles a command", item.path)
+                            continue
+                        if not selected:
+                            continue
+                        alias = possible_alias(item, row.path)
+                        if not alias and not item.is_file():
+                            continue
+                    except OSError:
+                        warn("WARN", "unreadable", row.label, "Cannot inspect candidate", item.path)
+                        continue
+                    if alias:
+                        warn("INFO", "store_alias", row.label,
+                             "Possible WindowsApps execution alias (0 bytes)", item.path)
+                    matches.append((rank.get(ext, 0), target, Hit(item.path, row.label, alias)))
+        except OSError:
+            warn("WARN", "unreadable", row.label, "Cannot list directory", row.path)
+        for _, name, hit in sorted(matches, key=lambda x: (x[0], x[2].path)):
+            found[name].append(asdict(hit))
+    return {
+        name: found[name] for name in sorted(found.keys() | wanted)
+        if name in wanted or len(found[name]) > 1
+    }
+
+
+def process_values(snapshot):
+    env = {k.upper(): v for k, v in snapshot.env.items()}
+    return env.get("PATH"), env.get("PATHEXT", DEFAULT_EXT)
+
+
+def which(snapshot: PathSnapshot, command: str, network=False):
+    problems = []
+
+    def warn(level, code, source, message, detail):
+        problems.append(dict(level=level, code=code, source=source, message=message, detail=detail))
+
+    path, ext = process_values(snapshot)
+    process = []
+    if path is not None:
+        for i, raw in enumerate(split(path), 1):
+            folder = unquote(raw)
+            process.append(Entry("process", i, raw, folder, probe(folder, network)))
+    registry = entries(snapshot, network)
+    for row in registry + process:
+        if row.status != "ok":
+            warn("INFO", row.status, row.label, "Skipped " + row.status, row.raw)
+    result = {"command": command, "issues": problems}
+    for name, rows, suffixes in (
+        ("registry", registry, persistent(snapshot)[1]), ("process", process, ext)
+    ):
+        exts = extensions(suffixes)
+        result[name] = {"extensions": exts, "hits": resolve(rows, exts, warn, command)[command.lower()]}
+    return result
+
+
+def scan(snapshot: PathSnapshot, all_shadows=False, network=False):
+    rows = entries(snapshot, network)
+    env = environment(snapshot)
+    path, ext = persistent(snapshot)
+    current, current_ext = process_values(snapshot)
+    issues = []
+
+    def warn(level, code, source, message, detail=""):
+        issues.append(dict(level=level, code=code, source=source, message=message, detail=detail))
+
+    def length(source, text):
+        count = units(text)
+        for limit in (1024, 2048, 4096, 32767):
+            if count >= limit * 0.9:
+                label = {1024: "setx truncation risk", 32767: "variable size limit"}.get(
+                    limit, "tool compatibility threshold"
+                )
+                warn("WARN", f"length_{limit}", source, f"{count} UTF-16 units / {limit} ({label})")
+
+    for scope in SCOPES:
+        for name in ("PATH", "PATHEXT"):
+            value = getattr(snapshot.values(scope), name)
+            if value is None:
+                continue
+            source = f"{scope}.{name}"
+            length(source, value.raw)
+            refs = {ref for part in split(value.raw) for ref in REFERENCE.findall(part)}
+            if refs and value.type == "REG_SZ":
+                warn("ERROR", "literal_variable", source, "REG_SZ keeps %VAR% literal", value.raw)
+            for ref in sorted(refs):
+                if ref.upper() not in env or REFERENCE.search(env[ref.upper()]):
+                    warn("ERROR", "unresolved", source,
+                         "Undefined, nested or self-referential variable", f"%{ref}%")
+    length("merged.PATH", path)
+    if current is not None:
+        length("process.PATH", current)
+    exts = extensions(ext)
+    if len(exts) != len(ext.split(";")):
+        warn("WARN", "invalid_pathext", "PATHEXT", "Empty, repeated or unsupported extension", ext)
+    if ".exe" not in exts:
+        warn("WARN", "no_exe", "PATHEXT", "Missing .EXE", ext)
+    seen = {}
+    for row in rows:
+        if '"' in row.raw:
+            warn("WARN", "quoted", row.label, "Quoted PATH segment", row.raw)
+        if row.status in STATUS:
+            level, message = STATUS[row.status]
+            warn(level, row.status, row.label, message, row.path)
+        if row.path and row.status not in ("unexpanded", "malformed", "empty"):
+            first = seen.setdefault(key(row.path), row.label)
+            if first != row.label:
+                warn("WARN", "duplicate", row.label, f"Repeats {first}", row.path)
+
+    expected = [key(row.path) for row in rows]
+    actual = [key(unquote(p)) for p in split(current)] if current is not None else []
+    if expected != actual:
+        for code, a, b, message in (
+            ("process_only", actual, expected, "Only in current process"),
+            ("registry_only", expected, actual, "Only in persistent PATH"),
+        ):
+            for item in (Counter(a) - Counter(b)).elements():
+                warn("INFO", code, "PATH", message, item or "(empty)")
+        if Counter(actual) == Counter(expected):
+            warn("INFO", "order_drift", "PATH", "Process search order differs")
+    if current_ext.lower() != ext.lower():
+        warn("INFO", "pathext_drift", "PATHEXT", "Process PATHEXT differs", current_ext)
+
+    commands = resolve(rows, exts, warn, all_shadows=all_shadows)
+    for name, hits in commands.items():
+        if len(hits) > 1:
+            warn("WARN", "shadow", name, f"{len(hits)} candidates, first wins", hits[0]["path"])
+    counts = Counter(item["level"] for item in issues)
+    return {
+        "summary": {level: counts[level] for level in ("ERROR", "WARN", "INFO")},
+        "registry": {s: asdict(snapshot.values(s)) for s in SCOPES},
+        "entries": [asdict(row) for row in rows],
+        "extensions": exts,
+        "commands": commands,
+        "issues": issues,
+    }

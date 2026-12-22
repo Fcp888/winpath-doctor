@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.coverage*
+htmlcov/
+.ruff_cache/
+.vscode/
+.idea/
+# Local diagnostics can contain private paths
+*.json
+*.html
+!src/winpath_doctor/dashboard.html
+*.ps1
+*.cmd
+.scratch/
