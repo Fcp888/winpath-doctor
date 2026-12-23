@@ -8,16 +8,67 @@ import os
 import sys
 from pathlib import Path
 
+from . import __version__
 from .analyze import scan, which
-from .changes import apply, backup, changes, clean, load_backup
+from .changes import apply, backup, changes, clean, load_backup, skipped_hints
 from .invisible import safe
 from .model import EnvProvider
 from .render import dashboard, export, markdown, terminal
 from .windows import WindowsProvider
 
+HELP_EPILOG = """Examples (read-only unless you pass --apply):
+  winpath-doctor scan                                 # audit PATH and common tools
+  winpath-doctor which python                         # see which python wins (try node, git)
+  winpath-doctor clean --scope user --strip-quotes    # preview safe cleanup (no writes)
+  winpath-doctor rollback before.json --scope user    # preview restoring a backup (no writes)
+
+Exit codes: 0 ok (even with findings) | 1 command not found | 2 input or runtime error"""
+
+
+def _write_new(path: Path, content: str, *, encoding: str = "utf-8", newline: str | None = None) -> None:
+    with path.open("x", encoding=encoding, newline=newline) as file:
+        file.write(content)
+
+
+def _format_error(exc: Exception, args: argparse.Namespace) -> str:
+    if isinstance(exc, FileExistsError) and exc.filename:
+        return f"Output file already exists (refusing to overwrite): {exc.filename}. Choose a new filename."
+    if isinstance(exc, FileNotFoundError):
+        if args.action == "rollback" and exc.filename == str(args.file):
+            return (
+                f"Backup file not found: {args.file}. Check the path, "
+                "or create one with 'winpath-doctor backup -o before.json'."
+            )
+        if exc.filename:
+            return f"Path not found: {exc.filename}. Check that the file and its parent folder exist."
+    if isinstance(exc, IsADirectoryError) and exc.filename:
+        return f"Expected a file, got a directory: {exc.filename}."
+    if isinstance(exc, json.JSONDecodeError) and args.action == "rollback":
+        return (
+            f"Backup file is not valid JSON ({args.file}): {exc.msg}. "
+            "Use a snapshot created by 'winpath-doctor backup'."
+        )
+    if isinstance(exc, UnicodeDecodeError) and args.action == "rollback":
+        return (
+            f"Backup file is not valid UTF-8 ({args.file}). "
+            "Use a snapshot created by 'winpath-doctor backup'."
+        )
+    if isinstance(exc, RecursionError):
+        return "Unexpected recursion while processing input. Check for malformed paths or variable loops."
+    if isinstance(exc, PermissionError) and "Access denied for" not in str(exc):
+        return f"{exc} Check permissions, pick a writable path, or try --scope user."
+    return str(exc)
+
 
 def parser():
-    root = argparse.ArgumentParser(prog="winpath-doctor", allow_abbrev=False)
+    root = argparse.ArgumentParser(
+        prog="winpath-doctor",
+        description="Inspect Windows PATH, trace command shadows, and safely undo registry changes.",
+        epilog=HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     root.add_argument("--no-color", action="store_true")
     subs = root.add_subparsers(dest="action", required=True)
     for action, help_text in (
@@ -75,12 +126,9 @@ def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | N
                 profiles = args.profile or ([] if args.profiles else None)
                 data = scan(snapshot, args.all_shadows, args.include_network, profiles=profiles)
                 if args.markdown_out:
-                    with args.markdown_out.open("x", encoding="utf-8") as file:
-                        file.write(markdown(data))
+                    _write_new(args.markdown_out, markdown(data))
                 if args.report:
-                    html = dashboard(data)
-                    with args.report.open("x", encoding="utf-8") as file:
-                        file.write(html)
+                    _write_new(args.report, dashboard(data))
             else:
                 data = which(snapshot, args.command, args.include_network)
             color = not args.no_color and "NO_COLOR" not in os.environ and sys.stdout.isatty()
@@ -94,8 +142,7 @@ def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | N
             script = export(snapshot, args.format)
             if args.output:
                 encoding = "utf-8-sig" if args.format == "ps1" else "ascii"
-                with args.output.open("x", encoding=encoding, newline="\r\n") as file:
-                    file.write(script)
+                _write_new(args.output, script, encoding=encoding, newline="\r\n")
             else:
                 sys.stdout.write(script)
         else:
@@ -104,15 +151,23 @@ def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | N
             plan = changes(snapshot, target, args.scope)
             if not plan:
                 print("No changes.")
+                if args.action == "clean":
+                    for hint in skipped_hints(
+                        snapshot, args.scope, args.strip_quotes, args.strip_invisible
+                    ):
+                        print(hint)
                 return 0
             print("\n".join(c.diff() for c in plan), flush=True)
             if not args.apply:
-                print("Dry run. Review the diff and pass --apply to write.")
+                print(
+                    "Dry run — nothing was written. Review the diff above and pass --apply "
+                    "to write (a backup is created automatically)."
+                )
                 return 0
             directory = backup_dir or Path.home() / ".winpath-doctor" / "backups"
             saved = apply(provider, snapshot, plan, directory)
             print(f"Applied. Recovery snapshot: {saved}\nOpen a fresh terminal from a refreshed parent.")
         return 0
     except (OSError, ValueError, RecursionError) as exc:
-        print(f"winpath-doctor: {safe(str(exc))}", file=sys.stderr)
+        print(f"winpath-doctor: {safe(_format_error(exc, args))}", file=sys.stderr)
         return 2

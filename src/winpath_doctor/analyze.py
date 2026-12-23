@@ -141,11 +141,62 @@ def check_invisible(rows, current, warn):
                 check(f"process[{index}]", raw, "process PATH")
 
 
+def _issue(level: str, code: str, source: str, message: str, detail: str = "") -> dict:
+    return dict(level=level, code=code, source=source, message=message, detail=detail)
+
+
+def _check_lengths_and_vars(snapshot: PathSnapshot, env: dict[str, str], path: str,
+                            current: str | None, lengths: dict[str, int], warn) -> None:
+    def check_length(source: str, text: str) -> None:
+        count = units(text)
+        lengths[source] = count
+        for limit in LENGTH_LIMITS:
+            if count >= limit * 0.9:
+                label = {1024: "setx truncation risk", 32767: "variable size limit"}.get(
+                    limit, "tool compatibility threshold"
+                )
+                warn("WARN", f"length_{limit}", source, f"{count} UTF-16 units / {limit} ({label})")
+
+    for scope in SCOPES:
+        for name in ("PATH", "PATHEXT"):
+            value = getattr(snapshot.values(scope), name)
+            if value is None:
+                continue
+            source = f"{scope}.{name}"
+            check_length(source, value.raw)
+            refs = {ref for part in split(value.raw) for ref in REFERENCE.findall(part)}
+            if refs and value.type == "REG_SZ":
+                warn("ERROR", "literal_variable", source, "REG_SZ keeps %VAR% literal", value.raw)
+            for ref in sorted(refs):
+                if ref.upper() not in env or REFERENCE.search(env[ref.upper()]):
+                    warn("ERROR", "unresolved", source,
+                         "Undefined, nested or self-referential variable", f"%{ref}%")
+    check_length("merged.PATH", path)
+    if current is not None:
+        check_length("process.PATH", current)
+
+
+def _check_drift(rows, current: str | None, ext: str, current_ext: str, warn) -> None:
+    expected = [key(row.path) for row in rows]
+    actual = [key(unquote(p)) for p in split(current)] if current is not None else []
+    if expected != actual:
+        for code, a, b, message in (
+            ("process_only", actual, expected, "Only in current process"),
+            ("registry_only", expected, actual, "Only in persistent PATH"),
+        ):
+            for item in (Counter(a) - Counter(b)).elements():
+                warn("INFO", code, "PATH", message, item or "(empty)")
+        if Counter(actual) == Counter(expected):
+            warn("INFO", "order_drift", "PATH", "Process search order differs")
+    if current_ext.lower() != ext.lower():
+        warn("INFO", "pathext_drift", "PATHEXT", "Process PATHEXT differs", current_ext)
+
+
 def which(snapshot: PathSnapshot, command: str, network=False):
     problems = []
 
-    def warn(level, code, source, message, detail):
-        problems.append(dict(level=level, code=code, source=source, message=message, detail=detail))
+    def warn(level, code, source, message, detail=""):
+        problems.append(_issue(level, code, source, message, detail))
 
     path, ext = process_values(snapshot)
     process = []
@@ -177,35 +228,9 @@ def scan(snapshot: PathSnapshot, all_shadows=False, network=False, *, profiles=N
     lengths = {}
 
     def warn(level, code, source, message, detail=""):
-        issues.append(dict(level=level, code=code, source=source, message=message, detail=detail))
+        issues.append(_issue(level, code, source, message, detail))
 
-    def length(source, text):
-        count = units(text)
-        lengths[source] = count
-        for limit in LENGTH_LIMITS:
-            if count >= limit * 0.9:
-                label = {1024: "setx truncation risk", 32767: "variable size limit"}.get(
-                    limit, "tool compatibility threshold"
-                )
-                warn("WARN", f"length_{limit}", source, f"{count} UTF-16 units / {limit} ({label})")
-
-    for scope in SCOPES:
-        for name in ("PATH", "PATHEXT"):
-            value = getattr(snapshot.values(scope), name)
-            if value is None:
-                continue
-            source = f"{scope}.{name}"
-            length(source, value.raw)
-            refs = {ref for part in split(value.raw) for ref in REFERENCE.findall(part)}
-            if refs and value.type == "REG_SZ":
-                warn("ERROR", "literal_variable", source, "REG_SZ keeps %VAR% literal", value.raw)
-            for ref in sorted(refs):
-                if ref.upper() not in env or REFERENCE.search(env[ref.upper()]):
-                    warn("ERROR", "unresolved", source,
-                         "Undefined, nested or self-referential variable", f"%{ref}%")
-    length("merged.PATH", path)
-    if current is not None:
-        length("process.PATH", current)
+    _check_lengths_and_vars(snapshot, env, path, current, lengths, warn)
     exts = extensions(ext)
     if len(exts) != len(ext.split(";")):
         warn("WARN", "invalid_pathext", "PATHEXT", "Empty, repeated or unsupported extension", ext)
@@ -224,19 +249,7 @@ def scan(snapshot: PathSnapshot, all_shadows=False, network=False, *, profiles=N
             if first != row.label:
                 warn("WARN", "duplicate", row.label, f"Repeats {first}", row.path)
 
-    expected = [key(row.path) for row in rows]
-    actual = [key(unquote(p)) for p in split(current)] if current is not None else []
-    if expected != actual:
-        for code, a, b, message in (
-            ("process_only", actual, expected, "Only in current process"),
-            ("registry_only", expected, actual, "Only in persistent PATH"),
-        ):
-            for item in (Counter(a) - Counter(b)).elements():
-                warn("INFO", code, "PATH", message, item or "(empty)")
-        if Counter(actual) == Counter(expected):
-            warn("INFO", "order_drift", "PATH", "Process search order differs")
-    if current_ext.lower() != ext.lower():
-        warn("INFO", "pathext_drift", "PATHEXT", "Process PATHEXT differs", current_ext)
+    _check_drift(rows, current, ext, current_ext, warn)
 
     commands = resolve(rows, exts, warn, all_shadows=all_shadows)
     for name, hits in commands.items():

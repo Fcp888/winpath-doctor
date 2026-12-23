@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .analyze import LENGTH_LIMITS
 from .invisible import safe
-from .paths import persistent
+from .paths import key, persistent
 
 COLORS = {"ERROR": 91, "WARN": 93, "INFO": 96}
 
@@ -23,6 +23,77 @@ def chain(hits):
         label = "first" if number == 1 else "shadowed"
         suffix = "  [possible Store alias]" if hit["alias"] else ""
         yield f"  {number:>2} {label:<8} {hit['source']:<14} {safe(hit['path'])}{suffix}"
+
+
+def _quote_cmd(name):
+    cleaned = safe(name)
+    if re.fullmatch(r"[A-Za-z0-9._+-]+", cleaned):
+        return cleaned
+    return '"' + cleaned.replace('"', '\\"') + '"'
+
+
+def _which_summary(data):
+    cmd = _quote_cmd(data["command"])
+    reg = data["registry"]["hits"]
+    proc = data["process"]["hits"]
+    lines = [""]
+    if proc and reg:
+        proc_top, reg_top = proc[0], reg[0]
+        if key(proc_top["path"]) == key(reg_top["path"]):
+            note = " (matches registry)"
+        else:
+            note = f" (differs from registry winner {safe(reg_top['path'])})"
+        alias = " [possible Store alias]" if proc_top["alias"] else ""
+        lines.append(f"Result: {safe(proc_top['path'])} wins in this terminal{note}.{alias}")
+        if key(proc_top["path"]) != key(reg_top["path"]):
+            lines.append("Tip: a virtualenv, shell startup script, or unrefreshed terminal can cause this.")
+    elif reg:
+        alias = " [possible Store alias]" if reg[0]["alias"] else ""
+        lines.append(f"Result: not found in this terminal's PATH; registry has {safe(reg[0]['path'])}.{alias}")
+        lines.append("Tip: open a fresh terminal after PATH edits, or check shell startup scripts.")
+    elif proc:
+        alias = " [possible Store alias]" if proc[0]["alias"] else ""
+        lines.append(f"Result: {safe(proc[0]['path'])} wins in this terminal only (not in persistent PATH).{alias}")
+    else:
+        lines.append(f"Result: no candidates found for {cmd} in either PATH (PATH-only; built-ins/aliases excluded).")
+    return lines
+
+
+def _scan_next_steps(data):
+    issues = data["issues"]
+    summary = data["summary"]
+    first_shadow = next((i["source"] for i in issues if i["code"] == "shadow"), None)
+    inv_scopes = {i["source"].split("[", 1)[0] for i in issues if i["code"] == "invisible_char"}
+    reg_inv = inv_scopes & {"machine", "user"}
+    proc_inv = "process" in inv_scopes
+    clean_scopes = {
+        i["source"].split("[", 1)[0] for i in issues
+        if i["code"] in ("missing", "empty", "duplicate", "quoted")
+    } & {"machine", "user"}
+    all_scopes = reg_inv | clean_scopes
+
+    if not summary["ERROR"] and not summary["WARN"] and not first_shadow and not proc_inv:
+        return ["", "Read-only check: nothing was modified. No errors or warnings found."]
+
+    lines = ["", "Next steps (read-only check; nothing was modified):"]
+    if first_shadow:
+        lines.append(f"  Compare winner:    winpath-doctor which {_quote_cmd(first_shadow)}")
+    if all_scopes:
+        scope_arg = f" --scope {next(iter(all_scopes))}" if len(all_scopes) == 1 else ""
+        inv_arg = " --strip-invisible" if reg_inv else ""
+        quote_note = (
+            " (add --strip-quotes to unquote safe paths)"
+            if any(i["code"] == "quoted" for i in issues) else ""
+        )
+        admin_note = "; add --scope user if admin is denied" if all_scopes != {"user"} else ""
+        lines.append(f"  Preview cleanup:   winpath-doctor clean{scope_arg}{inv_arg}{quote_note}")
+        lines.append(f"  Apply after check: add --apply to that command (auto-backs up first{admin_note})")
+        lines.append("  Undo anytime:      winpath-doctor rollback <backup.json>")
+    else:
+        lines.append("  Review the WARN/ERROR entries above; clean only edits empty, missing, duplicate, quoted, or invisible-char entries.")
+    if proc_inv:
+        lines.append("  Process-only note: invisible chars in process PATH come from the current shell or parent; registry clean will not remove them.")
+    return lines
 
 
 def terminal(data, color):
@@ -53,6 +124,7 @@ def terminal(data, color):
         if len(hits) > 1:
             lines.append("\n" + safe(name))
             lines.extend(chain(hits))
+    lines.extend(_scan_next_steps(data) if "summary" in data else _which_summary(data))
     return "\n".join(lines)
 
 

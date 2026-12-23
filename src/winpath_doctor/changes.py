@@ -116,6 +116,36 @@ def clean(
     return target
 
 
+def skipped_hints(snapshot: PathSnapshot, scope="both", strip_quotes=False, strip_invisible=False) -> list[str]:
+    """Explain opt-in clean flags when a dry/no-op run left entries untouched."""
+    invisible_scopes, quote_scopes = [], []
+    for s in SCOPES:
+        if scope not in ("both", s) or (value := snapshot.values(s).PATH) is None:
+            continue
+        parts = split(value.raw)
+        if not strip_invisible and any(any(map(is_invisible, raw)) for raw in parts):
+            invisible_scopes.append(s)
+        if not strip_quotes and any(
+            raw != (p := unquote(raw)) and ";" not in p and p.strip() and not REFERENCE.search(p)
+            for raw in parts
+        ):
+            quote_scopes.append(s)
+    hints = []
+    if invisible_scopes:
+        flag = f"--scope {invisible_scopes[0]} " if len(invisible_scopes) == 1 else ""
+        hints.append(
+            f"Tip: invisible characters in {', '.join(invisible_scopes)} PATH were left untouched. "
+            f"Preview removing them with: winpath-doctor clean {flag}--strip-invisible"
+        )
+    if quote_scopes:
+        flag = f"--scope {quote_scopes[0]} " if len(quote_scopes) == 1 else ""
+        hints.append(
+            f"Tip: quoted entries in {', '.join(quote_scopes)} PATH were left untouched. "
+            f"Preview removing safe quotes with: winpath-doctor clean {flag}--strip-quotes"
+        )
+    return hints
+
+
 @dataclass(frozen=True)
 class Change:
     scope: str

@@ -9,7 +9,10 @@ from .model import NAMES, SCOPES, PathSnapshot, Scope, Value
 class WindowsProvider:
     def __init__(self):
         if os.name != "nt":
-            raise OSError("Live registry access requires Windows")
+            raise OSError(
+                "Live registry access requires Windows. Run winpath-doctor on Windows; "
+                "on Linux/macOS only offline tests with a synthetic provider are supported."
+            )
         import winreg
 
         self.reg = winreg
@@ -26,7 +29,10 @@ class WindowsProvider:
         try:
             return self.reg.OpenKey(*self.keys[scope], 0, access)
         except PermissionError as exc:
-            hint = " Try --scope user or run elevated." if scope == "machine" else ""
+            hint = (
+                " Try --scope user (no admin needed) or run PowerShell as Administrator."
+                if scope == "machine" else ""
+            )
             raise PermissionError(f"Access denied for {scope} environment.{hint}") from exc
 
     def _scope(self, scope):

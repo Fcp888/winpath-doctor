@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import unittest
 import uuid
@@ -9,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from winpath_doctor import __version__
 from winpath_doctor.analyze import scan, which
 from winpath_doctor.changes import apply, backup, changes, clean, digest, load_backup
 from winpath_doctor.cli import main
@@ -524,3 +526,72 @@ class Output(Fixture):
     def test_non_windows_guard(self):
         with self.assertRaisesRegex(OSError, "Windows"):
             WindowsProvider()
+
+    def test_version_matches_pyproject_and_help_examples(self):
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+        self.assertIsNotNone(match)
+        self.assertEqual(__version__, match.group(1))
+        for flag in ("-V", "--version"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+                main([flag], provider=self.fake)
+            self.assertEqual(ctx.exception.code, 0)
+            self.assertEqual(out.getvalue().strip(), f"winpath-doctor {__version__}")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            main(["--help"], provider=self.fake)
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = out.getvalue()
+        for snippet in ("winpath-doctor scan", "winpath-doctor which python",
+                        "winpath-doctor clean", "winpath-doctor rollback"):
+            self.assertIn(snippet, help_text)
+
+    def test_friendly_cli_errors(self):
+        missing = self.base / "does-not-exist.json"
+        err = self.cli("rollback", missing, status=2)
+        self.assertIn("Backup file not found", err)
+        self.assertIn("backup -o", err)
+        bad_json = self.base / "broken.json"
+        bad_json.write_text("{not json", encoding="utf-8")
+        self.assertIn("not valid JSON", self.cli("rollback", bad_json, status=2))
+        bad_utf8 = self.base / "binary.json"
+        bad_utf8.write_bytes(b"\xff\xfe\x00")
+        self.assertIn("not valid UTF-8", self.cli("rollback", bad_utf8, status=2))
+        existing = self.base / "exists.json"
+        existing.write_text("keep", encoding="utf-8")
+        self.assertIn("refusing to overwrite", self.cli("backup", "-o", existing, status=2))
+        self.assertIn("refusing to overwrite", self.cli("scan", "--report", existing, status=2))
+        missing_parent = self.base / "no-such-dir" / "out.html"
+        self.assertIn("parent folder", self.cli("scan", "--report", missing_parent, status=2))
+        with patch("winpath_doctor.cli.backup", side_effect=PermissionError("denied")):
+            self.assertIn("Check permissions", self.cli("backup", "-o", self.file, status=2))
+
+    def test_scan_and_which_next_steps_and_noop_hints(self):
+        clean_out = self.cli("scan", "--no-color")
+        self.assertIn("Read-only check: nothing was modified. No errors or warnings found.", clean_out)
+        (self.a / "python.exe").write_bytes(b"fake")
+        (self.b / "python.exe").touch()
+        dirty = replace(self.snap, user=Scope(Value(f"\u202a{self.b};{self.b};{self.dead}")))
+        self.fake = Fake(dirty)
+        report = self.cli("scan", "--no-color")
+        for snippet in ("read-only check; nothing was modified", "winpath-doctor which python",
+                        "winpath-doctor clean --scope user --strip-invisible",
+                        "add --apply", "winpath-doctor rollback <backup.json>"):
+            self.assertIn(snippet, report)
+        # JSON stdout remains pure and free of console footer text.
+        parsed = json.loads(self.cli("scan", "--json"))
+        self.assertIn("summary", parsed)
+        # Process-only drift summary in which.
+        s = replace(self.snap, env={**self.env, "PATH": f"{self.b};{self.a}"})
+        self.fake = Fake(s)
+        which_out = self.cli("which", "python", "--no-color")
+        self.assertIn("wins in this terminal", which_out)
+        self.assertIn("differs from registry winner", which_out)
+        self.assertIn("Store alias", which_out)
+        # Default clean explains untouched invisible chars and safe quotes.
+        self.fake = Fake(self.with_user(f'\u202a{self.b};"{self.a}"'))
+        noop_out = self.cli("clean")
+        self.assertIn("No changes.", noop_out)
+        self.assertIn("--strip-invisible", noop_out)
+        self.assertIn("--strip-quotes", noop_out)

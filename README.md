@@ -52,7 +52,7 @@ To run directly from source without installing, use `$env:PYTHONPATH = "src"` in
 | `rollback before.json [--scope user\|machine\|both]` | Verify the snapshot and preview the exact old and new values, including type changes and deletions. |
 | `export --format ps1 -o session.ps1` | Generate a process-only script with the merged PATH and effective PATHEXT. Omit `-o` for stdout. |
 
-Both `scan` and `which` accept `--json`, `--no-color` and `--include-network`. Network probes can contact remote hosts and stall. UNC and mapped network paths are skipped by default. Local links can still resolve remotely. Relative paths and device namespaces are skipped. Exit codes are `0` for success even with findings, `1` for no candidates in either view, and `2` for input or operational errors.
+Both `scan` and `which` accept `--json`, `--no-color` and `--include-network`, and console output ends with a plain-language next-step summary (distinguishing read-only checks from `--apply`). Use `-V` / `--version` to print the installed version. Network probes can contact remote hosts and stall. UNC and mapped network paths are skipped by default. Local links can still resolve remotely. Relative paths and device namespaces are skipped. Exit codes are `0` for success even with findings, `1` for no candidates in either view, and `2` for input or operational errors.
 
 ## Spot invisible characters in a pasted path
 
@@ -140,7 +140,7 @@ winpath-doctor export --format ps1 -o session.ps1
 
 回滚会恢复原始文本、类型及值的存在状态。SHA-256 可检测损坏，无法证明文件来源，请只恢复可信快照。报告和备份可能包含私人路径，请勿直接公开。导出脚本仅影响当前进程。CMD 无法安全表示中文、双引号、感叹号或过长内容时请改用 `--format ps1`。输出文件不会覆盖已有文件。
 
-退出码 `0` 表示命令成功，即使扫描发现问题。退出码 `1` 表示两套 PATH 均找不到命令，`2` 表示参数或操作错误。
+退出码 `0` 表示命令成功，即使扫描发现问题。退出码 `1` 表示两套 PATH 均找不到命令，`2` 表示参数或操作错误（可用 `-V` / `--version` 查看版本；控制台扫描报告末尾会给出只读与 `--apply` 区分清晰的下一步命令提示）。
 
 ## Development · 开发
 
