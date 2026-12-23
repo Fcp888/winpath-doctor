@@ -32,6 +32,7 @@ python -m pip install .
 winpath-doctor scan
 winpath-doctor which python
 winpath-doctor scan --all-shadows --report report.html
+winpath-doctor scan --profiles --markdown-out summary.md
 winpath-doctor scan --json
 ```
 
@@ -43,6 +44,8 @@ To run directly from source without installing, use `$env:PYTHONPATH = "src"` in
 | --- | --- |
 | `scan` | Read both registry scopes and compare process PATH and PATHEXT. Check common tools such as Python, Node, Git, Java, GCC, VS Code and FFmpeg. |
 | `scan --all-shadows` | Index other command names with multiple candidates. Keep the full ordered chain for each conflict. |
+| `scan --markdown-out FILE` | Write a new GitHub-ready Markdown summary (variable lengths, shadow conflicts, invisible-character warnings, profile hints, escaped tables). |
+| `scan --profiles` / `--profile PATH` | Opt-in **read-only static text scan** of PowerShell `$PROFILE` files (never executes scripts!) for `Set-Alias`/`New-Alias`/`function` shadows and `$env:Path` edits. |
 | `which NAME` | Trace a command without running it. Try `npm` and `npm.cmd` separately. |
 | `backup -o before.json` | Save raw strings, registry types, absent values, UTC time, hostname and SHA-256. |
 | `clean [--scope user\|machine\|both] [--strip-quotes] [--strip-invisible]` | Preview PATH edits. The default scope is both. PATHEXT is left intact. |
@@ -109,6 +112,7 @@ The registry view models Machine PATH followed by User PATH. User PATHEXT overri
 winpath-doctor scan --no-color
 winpath-doctor which python
 winpath-doctor scan --all-shadows --report report.html
+winpath-doctor scan --profiles --markdown-out summary.md
 winpath-doctor scan --json
 winpath-doctor backup -o before.json
 winpath-doctor clean --scope user --strip-quotes
@@ -121,7 +125,8 @@ winpath-doctor export --format ps1 -o session.ps1
 
 - **持久配置**读取 `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` 和 `HKCU\Environment`。先查系统 PATH，再查用户 PATH。每个目录内按 PATHEXT 顺序找候选文件。用户 PATHEXT 优先，两个作用域都缺失时按 `.COM;.EXE;.BAT;.CMD` 处理。
 - **进程配置**来自当前进程继承的环境。虚拟环境、终端启动脚本或尚未刷新的父进程都可能造成差异。`which` 分开列出两套候选顺序，且不会执行任何候选文件。当前目录、Shell 内置命令、PowerShell 别名及 CreateProcess 的额外搜索位置可能影响实际结果。
-- **诊断结果**标出缺失目录、空项、引号、重复路径、目录伪装成命令、命令遮蔽及疑似 WindowsApps 零字节别名。默认检查常见开发工具，加 `--all-shadows` 可查看其他重名命令。离线 HTML 报告支持按级别筛选、搜索和展开命令顺序。
+- **诊断结果**标出缺失目录、空项、引号、重复路径、目录伪装成命令、命令遮蔽及疑似 WindowsApps 零字节别名。默认检查常见开发工具，加 `--all-shadows` 可查看其他重名命令。离线 HTML 报告支持按级别筛选、搜索和展开命令顺序；`--markdown-out summary.md` 可导出转义安全的 GitHub Markdown 摘要（不覆盖已有文件，发布前请核对私人路径）。
+- **PowerShell 启动脚本静态提示（v0.3.0，可选）**：加 `--profiles` 可只读检查 `Documents\PowerShell` 与 `Documents\WindowsPowerShell` 下的 `$PROFILE`，也可用可重复的 `--profile PATH` 仅检查指定文件。仅做有界纯文本解析（上限 256 KiB，跳过注释、块注释、符号链接/联接与网络路径，绝不执行 PowerShell），仅输出行号、类型与命中的命令名（`ps_profile_alias` / `ps_profile_path_edit`），不回显脚本正文，也无法求值条件分支或 dot-source 引入的脚本。
 - **变量与长度**只对 `REG_EXPAND_SZ` 做单次展开，使用当前进程变量，排除 PATH 和 PATHEXT 自引用。`REG_SZ` 中的变量会标为错误。达到阈值的 90% 时提醒。1,024 涉及 setx 截断风险，2,048 和 4,096 用于兼容性预警，32,767 对应单个变量的上限。
 - **网络路径**默认跳过 UNC 和映射网络驱动器。显式加 `--include-network` 可能触发远程连接或等待。相对路径和设备命名空间也会跳过。本地链接仍可能指向远端。
 

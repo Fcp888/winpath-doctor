@@ -14,7 +14,9 @@ from .paths import (
     DEFAULT_EXT, REFERENCE, Entry, entries, environment, key, persistent,
     probe, split, units, unquote,
 )
+from .profiles import inspect_profiles
 
+LENGTH_LIMITS = (1024, 2048, 4096, 32767)
 COMMON = frozenset(
     "python python3 py pip pip3 node npm npx pnpm yarn git java javac gcc g++ "
     "clang cmake code ffmpeg go rustc cargo dotnet adb docker pwsh ssh curl".split()
@@ -165,19 +167,22 @@ def which(snapshot: PathSnapshot, command: str, network=False):
     return result
 
 
-def scan(snapshot: PathSnapshot, all_shadows=False, network=False):
+def scan(snapshot: PathSnapshot, all_shadows=False, network=False, *, profiles=None):
+    """Profiles are opt-in. An empty sequence selects the two user defaults."""
     rows = entries(snapshot, network)
     env = environment(snapshot)
     path, ext = persistent(snapshot)
     current, current_ext = process_values(snapshot)
     issues = []
+    lengths = {}
 
     def warn(level, code, source, message, detail=""):
         issues.append(dict(level=level, code=code, source=source, message=message, detail=detail))
 
     def length(source, text):
         count = units(text)
-        for limit in (1024, 2048, 4096, 32767):
+        lengths[source] = count
+        for limit in LENGTH_LIMITS:
             if count >= limit * 0.9:
                 label = {1024: "setx truncation risk", 32767: "variable size limit"}.get(
                     limit, "tool compatibility threshold"
@@ -237,12 +242,17 @@ def scan(snapshot: PathSnapshot, all_shadows=False, network=False):
     for name, hits in commands.items():
         if len(hits) > 1:
             warn("WARN", "shadow", name, f"{len(hits)} candidates, first wins", hits[0]["path"])
+    profile_info = None
+    if profiles is not None:
+        profile_info = inspect_profiles(env, profiles, commands, warn)
     counts = Counter(item["level"] for item in issues)
     return {
         "summary": {level: counts[level] for level in ("ERROR", "WARN", "INFO")},
         "registry": {s: asdict(snapshot.values(s)) for s in SCOPES},
         "entries": [asdict(row) for row in rows],
         "extensions": exts,
+        "lengths": lengths,
+        "profiles": profile_info,
         "commands": commands,
         "issues": issues,
     }

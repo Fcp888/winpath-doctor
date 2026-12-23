@@ -12,7 +12,7 @@ from .analyze import scan, which
 from .changes import apply, backup, changes, clean, load_backup
 from .invisible import safe
 from .model import EnvProvider
-from .render import dashboard, export, terminal
+from .render import dashboard, export, markdown, terminal
 from .windows import WindowsProvider
 
 
@@ -32,6 +32,12 @@ def parser():
         if action == "scan":
             p.add_argument("--all-shadows", action="store_true", help="inspect all command names")
             p.add_argument("--report", type=Path, help="write a new offline HTML file")
+            p.add_argument("--markdown-out", type=Path, metavar="FILE",
+                           help="write a new Markdown issue summary")
+            p.add_argument("--profiles", action="store_true",
+                           help="check both user PowerShell profiles as text only")
+            p.add_argument("--profile", action="append", metavar="PATH",
+                           help="check only specified local profiles as text (repeatable)")
         else:
             p.add_argument("command")
     p = subs.add_parser("backup", help="save a new raw snapshot", allow_abbrev=False)
@@ -66,7 +72,11 @@ def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | N
         snapshot = provider.read()
         if args.action in ("scan", "which"):
             if args.action == "scan":
-                data = scan(snapshot, args.all_shadows, args.include_network)
+                profiles = args.profile or ([] if args.profiles else None)
+                data = scan(snapshot, args.all_shadows, args.include_network, profiles=profiles)
+                if args.markdown_out:
+                    with args.markdown_out.open("x", encoding="utf-8") as file:
+                        file.write(markdown(data))
                 if args.report:
                     html = dashboard(data)
                     with args.report.open("x", encoding="utf-8") as file:

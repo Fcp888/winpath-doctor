@@ -1,13 +1,21 @@
 """Render only escaped data. The dashboard needs neither a server nor a CDN."""
 
 import re
+from collections import Counter
 from html import escape
 from pathlib import Path
 
+from .analyze import LENGTH_LIMITS
 from .invisible import safe
 from .paths import persistent
 
 COLORS = {"ERROR": 91, "WARN": 93, "INFO": 96}
+
+
+def profile_status(info):
+    checked = ", ".join(info["checked"]) or "none"
+    skipped = ", ".join(info["skipped"]) or "none"
+    return f"{info['note']} Checked: {checked}. Skipped: {skipped}."
 
 
 def chain(hits):
@@ -25,6 +33,8 @@ def terminal(data, color):
             kinds = [f"{k} {v['type'] if v else 'absent'}" for k, v in values.items()]
             lines.append(f"{scope:<9}" + "   ".join(kinds))
         lines.append("PATHEXT  " + " ".join(data["extensions"]))
+        if data["profiles"]:
+            lines.append(profile_status(data["profiles"]))
     else:
         for scope in ("registry", "process"):
             group = data[scope]
@@ -44,6 +54,68 @@ def terminal(data, color):
             lines.append("\n" + safe(name))
             lines.extend(chain(hits))
     return "\n".join(lines)
+
+
+def _md(text):
+    """Escape untrusted text outside code spans, including GitHub table cells."""
+    text = escape(safe(text), quote=False)
+    return re.sub(r"([\\|`*_\[\]~])", r"\\\1", text)
+
+
+def markdown(data):
+    counts = " · ".join(f"{n} {level}" for level, n in data["summary"].items())
+    lines = [
+        "## winpath-doctor scan", "", f"**{counts}** · {len(data['entries'])} PATH entries", "",
+        "> Scrub personal paths and internal locations before posting publicly.", "",
+        "### Lengths", "",
+        "UTF-16 units. Warnings start at 90% of each threshold: "
+        + ", ".join(map(str, LENGTH_LIMITS)) + ".", "",
+        "| Variable | Units | Bar / threshold | Warnings |",
+        "| --- | ---: | --- | --- |",
+    ]
+    for source, size in data["lengths"].items():
+        limit = next((n for n in LENGTH_LIMITS if size <= n), LENGTH_LIMITS[-1])
+        filled = min(16, size * 16 // limit)
+        bar = "#" * filled + "-" * (16 - filled)
+        alerts = ", ".join(str(n) for n in LENGTH_LIMITS if size >= 0.9 * n)
+        lines.append(f"| {source} | {size} | `{bar}` / {limit} | {alerts or '—'} |")
+
+    def section(title, rows, note=""):
+        lines.extend(["", "### " + title, ""])
+        if note:
+            lines.extend([note, ""])
+        lines.extend(rows[:10] or ["None found."])
+        if len(rows) > 10:
+            lines.append(f"- {len(rows) - 10} more. See the full scan.")
+
+    conflicts = []
+    for name, hits in data["commands"].items():
+        if len(hits) > 1:
+            first, second = hits[:2]
+            extra = f" (+{len(hits) - 2} more)" if len(hits) > 2 else ""
+            conflicts.append(f"- **{_md(name)}** — {_md(first['path'])} precedes "
+                             f"{_md(second['path'])}{extra}")
+    section("PATH shadow conflicts", conflicts)
+
+    invisible, hints, other = [], [], Counter()
+    for issue in data["issues"]:
+        code = issue["code"]
+        if code == "invisible_char":
+            invisible.append(f"- {issue['source']} — {issue['message']} · {_md(issue['detail'])}")
+        elif code in ("ps_profile_alias", "ps_profile_path_edit"):
+            hints.append(f"- {issue['level']} {issue['source']} · `{code}` · {_md(issue['detail'])}")
+        elif code != "shadow" and not code.startswith("length_"):
+            other[code] += 1
+    section("Invisible characters", invisible)
+    if data["profiles"]:
+        section("PowerShell profile hints", hints, profile_status(data["profiles"]))
+    else:
+        lines.extend(["", "### PowerShell profile hints", "", "Not checked. Use `--profiles` or `--profile PATH`."])
+    if other:
+        lines.extend(["", "**Other findings** · " + " · ".join(
+            f"`{code}` × {n}" for code, n in other.items()
+        )])
+    return "\n".join(lines) + "\n"
 
 
 def export(snapshot, fmt):
@@ -96,9 +168,11 @@ def dashboard(data):
         f"<code>{e(v['raw']) if v else ''}</code></details>"
         for s, values in data["registry"].items() for name, v in values.items()
     )
+    profiles = f"<p>{e(profile_status(data['profiles']))}</p>" if data["profiles"] else ""
     body = f"""
 <header>WINPATH DOCTOR · OFFLINE REPORT</header><h1>Search path health</h1>
 <p>Machine → User · {len(data["entries"])} entries · Click a severity to filter findings</p>
+{profiles}
 <nav><button data-filter="">All</button>{counts}</nav>
 <input id="query" type="search" placeholder="Search findings, paths and commands" aria-label="Search">
 <h2>Findings <small id="count"></small></h2>
