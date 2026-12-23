@@ -10,8 +10,9 @@ from pathlib import Path
 
 from .analyze import scan, which
 from .changes import apply, backup, changes, clean, load_backup
+from .invisible import safe
 from .model import EnvProvider
-from .render import dashboard, export, safe, terminal
+from .render import dashboard, export, terminal
 from .windows import WindowsProvider
 
 
@@ -47,6 +48,8 @@ def parser():
         if action == "clean":
             p.add_argument("--strip-quotes", action="store_true",
                            help="remove enclosing quotes except around semicolons")
+            p.add_argument("--strip-invisible", action="store_true",
+                           help="remove Unicode format and control characters before cleanup")
         else:
             p.add_argument("file", type=Path)
     p = subs.add_parser("export", help="emit a process-only environment script", allow_abbrev=False)
@@ -86,7 +89,7 @@ def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | N
             else:
                 sys.stdout.write(script)
         else:
-            target = (clean(snapshot, args.scope, args.strip_quotes)
+            target = (clean(snapshot, args.scope, args.strip_quotes, args.strip_invisible)
                       if args.action == "clean" else load_backup(args.file))
             plan = changes(snapshot, target, args.scope)
             if not plan:

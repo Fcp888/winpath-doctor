@@ -4,13 +4,10 @@ import re
 from html import escape
 from pathlib import Path
 
+from .invisible import safe
 from .paths import persistent
 
 COLORS = {"ERROR": 91, "WARN": 93, "INFO": 96}
-
-
-def safe(text):
-    return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda m: f"\\x{ord(m[0]):02x}", text)
 
 
 def chain(hits):

@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .invisible import is_invisible, safe
 from .model import NAMES, SCOPES, EnvProvider, PathSnapshot, Scope, Value
 from .paths import REFERENCE, key, probe, split, unquote
 
@@ -64,7 +65,9 @@ def load_backup(path: Path) -> PathSnapshot:
     return PathSnapshot(*(_parse_scope(data[s]) for s in SCOPES))
 
 
-def clean(snapshot: PathSnapshot, scope="both", strip_quotes=False) -> PathSnapshot:
+def clean(
+    snapshot: PathSnapshot, scope="both", strip_quotes=False, strip_invisible=False
+) -> PathSnapshot:
     """Keep tokens distinct from literal paths that happen to match today."""
     seen = set()
     target = snapshot
@@ -77,6 +80,12 @@ def clean(snapshot: PathSnapshot, scope="both", strip_quotes=False) -> PathSnaps
         kept = []
         tokens = set()
         for raw in split(value.raw):
+            if selected and any(map(is_invisible, raw)):
+                if not strip_invisible:
+                    # A stray control can make a valid directory look missing.
+                    kept.append(raw)
+                    continue
+                raw = "".join(c for c in raw if not is_invisible(c))
             path = unquote(raw)
             if (selected and strip_quotes and ";" not in path and path.strip()
                     and not REFERENCE.search(path)):
@@ -116,7 +125,9 @@ class Change:
 
     def diff(self):
         def describe(value):
-            return f"{value.type} {json.dumps(value.raw, ensure_ascii=False)}" if value else "<absent>"
+            if value is None:
+                return "<absent>"
+            return f"{value.type} {safe(json.dumps(value.raw, ensure_ascii=False))}"
 
         return f"{self.scope}.{self.name}\n- {describe(self.before)}\n+ {describe(self.after)}"
 

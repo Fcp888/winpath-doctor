@@ -167,6 +167,125 @@ class Analysis(Fixture):
         self.assertIn("no_exe", self.codes(s))
 
 
+class InvisibleCharacters(Fixture):
+    def findings(self, snapshot):
+        return [i for i in scan(snapshot)["issues"] if i["code"] == "invisible_char"]
+
+    def test_control_ranges_at_start_middle_and_end(self):
+        points = [
+            *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0x200B, 0x2010),
+            0xFEFF, 0x2060, 0x061C, 0x00AD, 0x001B, 0x009B, 0xE0001,
+        ]
+        for index, point in enumerate(points):
+            with self.subTest(point=hex(point)):
+                char = chr(point)
+                pos = (0, 3, 5)[index % 3]
+                raw = "tools"[:pos] + char + "tools"[pos:]
+                snapshot = self.with_user(raw)
+                issue, = self.findings(snapshot)
+                self.assertEqual((issue["level"], issue["source"]), ("WARN", "user[1]"))
+                self.assertIn(f"U+{point:04X}", issue["message"])
+                self.assertNotIn(char, issue["detail"])
+                cleaned = clean(snapshot, strip_invisible=True)
+                self.assertEqual(cleaned.user.PATH, Value("tools"))
+                diff = changes(snapshot, cleaned)[0].diff()
+                self.assertNotIn(char, diff)
+                self.assertEqual(json.loads(diff.splitlines()[1].removeprefix("- REG_SZ ")), raw)
+
+    def test_jdk_path_safe_in_text_json_and_html(self):
+        jdk = "\u202a" + r"D:\Software\jdk25\bin"
+        raw = jdk + ";<img>\u202e\u200b\u202e\ufeff"
+        self.fake = Fake(PathSnapshot(Scope(Value(raw)), Scope(), {"PATH": raw}))
+        report = self.base / "scan.html"
+        text = self.cli("scan", "--no-color")
+        encoded = self.cli("scan", "--json", "--report", report)
+        html = report.read_text(encoding="utf-8")
+        for output in (text, encoded, html):
+            self.assertIn("invisible_char", output)
+            for point in ("202A", "202E", "200B", "FEFF"):
+                self.assertIn("U+" + point, output)
+                self.assertNotIn(chr(int(point, 16)), output)
+        self.assertNotIn("<img>", html)
+        self.assertIn("&lt;img&gt;", html)
+        visible = r"\u202aD:\Software\jdk25\bin"
+        self.assertIn(visible, text)
+        self.assertIn(visible, html)
+        data = json.loads(encoded)
+        self.assertEqual(data["registry"]["machine"]["PATH"]["raw"], raw)
+        first, second = [i for i in data["issues"] if i["code"] == "invisible_char"]
+        self.assertEqual(first["source"], "machine[1]")
+        self.assertEqual(first["detail"], visible)
+        self.assertIn("U+202E, U+200B, U+FEFF", second["message"])
+        self.assertEqual(second["message"].count("U+202E"), 1)
+        self.assertFalse(self.fake.events)
+
+    def test_variables_and_process_only_controls(self):
+        snapshot = PathSnapshot(Scope(expanded("%TOOLS%")), Scope(expanded("\ufeff%LIST%")),
+                                {"TOOLS": "a;b\u200b", "LIST": "c;d", "PATH": "a;b\u200b;z\u2066"})
+        issues = self.findings(snapshot)
+        self.assertEqual([i["source"] for i in issues], ["machine[1]", "user[1]", "process[3]"])
+        self.assertIn("expanded PATH", issues[0]["message"])
+        self.assertIn("U+2066", issues[2]["message"])
+        self.assertEqual(clean(snapshot, strip_invisible=True).machine, snapshot.machine)
+        self.fake = Fake(snapshot)
+        trace = self.cli("which", "absent", "--no-color", status=1)
+        self.assertIn("U+200B", trace)
+        self.assertNotIn("\u200b", trace)
+
+    def test_preserve_printable_unicode_and_literal_escapes(self):
+        raw = "中文 文件夹\\cafe\u0301\\עברי\\☀\ufe0f\\😀\u00a0bin" + r"\u202a"
+        snapshot = self.with_user(raw)
+        self.assertEqual(self.findings(snapshot), [])
+        self.assertEqual(clean(snapshot, strip_invisible=True), snapshot)
+        self.assertEqual(clean(self.with_user(raw + "\ufeff"), strip_invisible=True), snapshot)
+
+    def test_default_clean_protects_apparently_missing_directory(self):
+        raw = str(self.b) + "\u200b"
+        self.fake = Fake(self.with_user(raw))
+        self.assertIn("No changes", self.cli("clean", "--apply"))
+        self.assertFalse(self.fake.events)
+        self.assertEqual(self.fake.snapshot.user.PATH.raw, raw)
+        self.assertEqual(clean(self.fake.snapshot, strip_invisible=True), self.snap)
+
+    def test_strip_before_quote_handling_and_deduplication(self):
+        snapshot = self.with_user(f'\u202a"{self.b}";{self.b};"one;\u2066two";\ufeff')
+        result = clean(snapshot, strip_quotes=True, strip_invisible=True)
+        self.assertEqual(result.user.PATH.raw, f'{self.b};"one;two"')
+        self.assertEqual(clean(result, strip_quotes=True, strip_invisible=True), result)
+
+    def test_scoped_dry_run_apply_and_exact_rollback(self):
+        original = PathSnapshot(
+            Scope(Value("machine\u200f")),
+            Scope(expanded('\u202a"%ROOT%\\工\u200b具";a\u2069b;\ufeff;'), Value(".EXE")),
+            self.env,
+        )
+        self.fake = Fake(original)
+        args = ("clean", "--strip-invisible", "--scope", "user")
+        preview = self.cli(*args)
+        self.assertEqual(preview, self.cli(*args, "--dry-run"))
+        self.assertIn("Dry run", preview)
+        self.assertIn(r"\u202a", preview)
+        self.assertNotIn("\u202a", preview)
+        self.assertIn("工具", preview)
+        self.assertFalse(self.fake.events)
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.fake.snapshot, original)
+
+        self.cli(*args, "--apply")
+        expected = replace(original, user=Scope(expanded(r'"%ROOT%\工具";ab'), Value(".EXE")))
+        self.assertEqual(self.fake.snapshot, expected)
+        self.assertEqual(self.fake.events, [
+            ("preflight", {"user"}), ("write", "user", "PATH", expected.user.PATH), ("broadcast",),
+        ])
+        saved, = self.directory.glob("*.json")
+        self.assertEqual(load_backup(saved), original)
+        self.assertIn("Dry run", self.cli("rollback", saved))
+        self.assertEqual(self.fake.snapshot, expected)
+        restored = self.cli("rollback", saved, "--apply")
+        self.assertNotIn("\u2069", restored)
+        self.assertEqual(self.fake.snapshot, original)
+
+
 class Lookup(Fixture):
     def setUp(self):
         super().setUp()

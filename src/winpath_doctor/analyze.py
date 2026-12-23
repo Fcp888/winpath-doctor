@@ -8,6 +8,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 
+from .invisible import is_invisible, safe
 from .model import SCOPES, PathSnapshot
 from .paths import (
     DEFAULT_EXT, REFERENCE, Entry, entries, environment, key, persistent,
@@ -113,6 +114,31 @@ def process_values(snapshot):
     return env.get("PATH"), env.get("PATHEXT", DEFAULT_EXT)
 
 
+def check_invisible(rows, current, warn):
+    """Report each stored segment once, even if a variable expands to a list."""
+    def check(source, text, origin, already_reported=""):
+        points = dict.fromkeys(
+            f"U+{ord(c):04X}" for c in text if is_invisible(c) and c not in already_reported
+        )
+        if points:
+            warn("WARN", "invisible_char", source,
+                 f"Invisible characters in {origin}: {', '.join(points)}", safe(text))
+
+    checked = set()
+    persistent_paths = set()
+    for row in rows:
+        persistent_paths.add(row.path)
+        if row.label not in checked:
+            check(row.label, row.raw, "PATH")
+            checked.add(row.label)
+        if row.path != unquote(row.raw):
+            check(row.label, row.path, "expanded PATH", already_reported=row.raw)
+    if current is not None:
+        for index, raw in enumerate(split(current), 1):
+            if unquote(raw) not in persistent_paths:
+                check(f"process[{index}]", raw, "process PATH")
+
+
 def which(snapshot: PathSnapshot, command: str, network=False):
     problems = []
 
@@ -126,6 +152,7 @@ def which(snapshot: PathSnapshot, command: str, network=False):
             folder = unquote(raw)
             process.append(Entry("process", i, raw, folder, probe(folder, network)))
     registry = entries(snapshot, network)
+    check_invisible(registry, path, warn)
     for row in registry + process:
         if row.status != "ok":
             warn("INFO", row.status, row.label, "Skipped " + row.status, row.raw)
@@ -179,6 +206,7 @@ def scan(snapshot: PathSnapshot, all_shadows=False, network=False):
         warn("WARN", "invalid_pathext", "PATHEXT", "Empty, repeated or unsupported extension", ext)
     if ".exe" not in exts:
         warn("WARN", "no_exe", "PATHEXT", "Missing .EXE", ext)
+    check_invisible(rows, current, warn)
     seen = {}
     for row in rows:
         if '"' in row.raw:

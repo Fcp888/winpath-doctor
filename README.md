@@ -1,8 +1,12 @@
 # winpath-doctor
 
+[![CI](https://github.com/Fcp888/winpath-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/Fcp888/winpath-doctor/actions/workflows/ci.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 **Find out which `python` wins, why a new terminal disagrees, and what a PATH cleanup would change.**
 
-Windows · Python 3.10+ · No runtime dependencies · MIT · [中文说明](#中文说明)
+Windows · No runtime dependencies · [中文说明](#中文说明)
 
 ```text
 > winpath-doctor which python
@@ -39,11 +43,27 @@ To run directly from source without installing, use `$env:PYTHONPATH = "src"` in
 | `scan --all-shadows` | Index other command names with multiple candidates. Keep the full ordered chain for each conflict. |
 | `which NAME` | Trace a command without running it. Try `npm` and `npm.cmd` separately. |
 | `backup -o before.json` | Save raw strings, registry types, absent values, UTC time, hostname and SHA-256. |
-| `clean [--scope user\|machine\|both] [--strip-quotes]` | Preview PATH edits. The default scope is both. PATHEXT is left intact. |
+| `clean [--scope user\|machine\|both] [--strip-quotes] [--strip-invisible]` | Preview PATH edits. The default scope is both. PATHEXT is left intact. |
 | `rollback before.json [--scope user\|machine\|both]` | Verify the snapshot and preview the exact old and new values, including type changes and deletions. |
 | `export --format ps1 -o session.ps1` | Generate a process-only script with the merged PATH and effective PATHEXT. Omit `-o` for stdout. |
 
 Both `scan` and `which` accept `--json`, `--no-color` and `--include-network`. Network probes can contact remote hosts and stall. UNC and mapped network paths are skipped by default. Local links can still resolve remotely. Relative paths and device namespaces are skipped. Exit codes are `0` for success even with findings, `1` for no candidates in either view, and `2` for input or operational errors.
+
+## Spot invisible characters in a pasted path
+
+A path copied from Explorer can start with a left-to-right embedding mark. The drive letter then appears to be the first character, but Windows can treat the path as relative. A scan shows the mark in place and names its code point.
+
+```text
+WARN   machine[1]        invisible_char        Invisible characters in PATH: U+202A  \u202aD:\Software\jdk25\bin
+```
+
+Text, JSON and offline HTML reports identify Unicode format (`Cf`) and control (`Cc`) characters, including directional controls, zero-width joiners and the BOM (`U+FEFF`). JSON preserves the original values in the raw fields. If a control comes from an expanded variable or only appears in the current process, check that source.
+
+```powershell
+winpath-doctor clean --scope machine --strip-invisible
+```
+
+This previews the **full cleanup** for the selected scope. Ordinary cleanup leaves entries containing these characters untouched. With `--strip-invisible`, cleanup removes them from stored PATH entries before checking quotes, duplicates and missing directories. Spaces, accented letters and combining marks are preserved. Review the diff for intentional joiners in names or emoji before adding `--apply`. Rollback restores the exact original string, including hidden characters.
 
 ## Review, apply and undo
 
@@ -90,6 +110,7 @@ winpath-doctor scan --all-shadows --report report.html
 winpath-doctor scan --json
 winpath-doctor backup -o before.json
 winpath-doctor clean --scope user --strip-quotes
+winpath-doctor clean --scope machine --strip-invisible
 winpath-doctor rollback before.json --scope user
 winpath-doctor export --format ps1 -o session.ps1
 ```
@@ -103,6 +124,8 @@ winpath-doctor export --format ps1 -o session.ps1
 - **网络路径**默认跳过 UNC 和映射网络驱动器。显式加 `--include-network` 可能触发远程连接或等待。相对路径和设备命名空间也会跳过。本地链接仍可能指向远端。
 
 ### 清理与恢复
+
+从资源管理器复制的路径可能在盘符前带有不可见的方向控制符。遇到 `invisible_char` 时，文本、JSON 和 HTML 报告都会标出具体码点，例如 `U+202A`。普通清理会保留含此类字符的条目。用 `clean --scope machine --strip-invisible` 可预览系统 PATH 的完整清理结果。此选项会先移除原始条目里的 Unicode 格式符（`Cf`）和控制符（`Cc`），再按常规规则清理。目录名或表情中可能有意使用零宽连接符，写入前请核对差异。回滚会原样恢复隐藏字符。
 
 `clean` 和 `rollback` 默认只显示差异。确认后在同一条命令末尾加 `--apply` 才会写入。默认处理两个作用域，系统权限不足时可用 `--scope user`。清理只修改 PATH，保留首个同类路径及原注册表类型，移除空项、固定磁盘上确认缺失的目录和重复项。变量表达式仅在同一作用域内按原文去重。带分号或变量的条目保留引号。暂时卸载的软件也可能产生缺失目录，请先检查差异。
 
