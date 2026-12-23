@@ -8,6 +8,8 @@
 
 Windows · No runtime dependencies · [中文说明](#中文说明)
 
+![winpath-doctor offline HTML dashboard with fictional sample data](docs/report.png)
+
 ```text
 > winpath-doctor which python
 REGISTRY PATH    .com .exe .bat .cmd
