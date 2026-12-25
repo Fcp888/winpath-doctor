@@ -116,6 +116,14 @@ def parser():
 
 
 def main(argv=None, *, provider: EnvProvider | None = None, backup_dir: Path | None = None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                try:
+                    reconfigure(encoding="utf-8", errors="backslashreplace")
+                except Exception:
+                    pass
     args = parser().parse_args(argv)
     try:
         if provider is None:

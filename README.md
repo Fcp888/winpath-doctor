@@ -149,7 +149,7 @@ python -m pip install .
 python -m unittest discover -s tests -v
 ```
 
-The same suite works with `python -m pytest` when pytest is installed. CI covers Windows and Ubuntu on Python 3.10–3.14. Tests use synthetic snapshots, temporary folders and mocked Windows APIs. No test writes the live registry. Run tests in a writable checkout.
+The same suite works with `python -m pytest` when pytest is installed. CI covers Windows (Python 3.10, 3.12, 3.14), Ubuntu (3.13), and macOS (3.13) across 5 jobs. Tests use synthetic snapshots, temporary folders and mocked Windows APIs. No test writes the live registry. Run tests in a writable checkout.
 
 `model.py` defines the provider contract. `windows.py` owns native calls. `paths.py` and `analyze.py` interpret snapshots. `changes.py` separates the proposed diff from backup and apply. `render.py` and `dashboard.html` handle presentation.
 

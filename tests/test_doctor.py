@@ -507,6 +507,7 @@ class Output(Fixture):
 
     def test_scripts(self):
         s = self.with_user(r"C:\O'Brien\%x%&Tools")
+        s = replace(s, env={**s.env, "RoOt": r"C:\Tools A"})
         self.assertIn("O''Brien", export(s, "ps1"))
         self.assertIn('%%x%%&Tools"', export(s, "cmd"))
         output = self.base / "out.ps1"
